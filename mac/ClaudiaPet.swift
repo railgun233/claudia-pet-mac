@@ -505,6 +505,8 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSMenuD
             // 没权限就让系统弹授权请求：这样「辅助功能」列表里加的一定是正在跑的这一份 app（手动加容易加成别的副本）
             if !AXProbe.trusted(prompt: true) { log("聊天监视：已请求辅助功能权限，请在系统设置里打开 \(Bundle.main.bundlePath)") }
         }
+        Connect.keepPlugin()
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in Connect.keepPlugin() }
         Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.poll() }
         modelQuota.start { [weak self] in self?.stamps["claude-quota"] = nil }   // 拿到新数就让 poll 重读一遍额度
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.tick() }
@@ -1676,6 +1678,24 @@ enum Connect {
     }
 
     static func pluginInstalled() -> Bool { pluginDirs(readJSON(claudeSettings)).contains { samePath($0, pluginDir) } }
+
+    /// 「接过插件」的记号：接入时写下、撤销时删掉
+    static var pluginMark: String { dataDir + "/plugin-connected" }
+
+    /// 启动时和之后每分钟对一遍：接过就该一直在。别人改 ~/.claude/settings.json 时整块写掉 env 的，自己修回来
+    static func keepPlugin() {
+        if pluginInstalled() {
+            if !fm.fileExists(atPath: pluginMark) {   // 这个版本之前接的：补上记号
+                try? fm.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
+                try? "1".write(toFile: pluginMark, atomically: true, encoding: .utf8)
+            }
+            return
+        }
+        guard fm.fileExists(atPath: pluginMark) else { return }   // 没接过，或者是自己撤销的：不管
+        do { log("插件掉了，自动接回：" + (try setPlugin(install: true)).replacingOccurrences(of: "\n", with: " ")) }
+        catch { log("插件掉了，自动接回没成功：\(error.localizedDescription)") }
+    }
+
     static func mcpInstalled() -> Bool { ((readJSON(desktopConfig)?["mcpServers"] as? [String: Any])?[appName]) != nil }
 
     static func seenText() -> String {
@@ -1712,7 +1732,7 @@ enum Connect {
         if install && !fm.fileExists(atPath: pluginDir + "/.claude-plugin/plugin.json") {
             throw ConnectError.msg("没找到插件文件夹：\(pluginDir)")
         }
-        if !install && !pluginInstalled() { return "没有接入过 Claude Code 插件，不用撤销。" }
+        if !install && !pluginInstalled() { try? fm.removeItem(atPath: pluginMark); return "没有接入过 Claude Code 插件，不用撤销。" }
         let f = claudeSettings
         var settings = readJSON(f) ?? [:]
         if readJSON(f) == nil && fm.fileExists(atPath: f) { throw ConnectError.msg("读不懂 \(f)，这次没有改。") }
@@ -1723,6 +1743,8 @@ enum Connect {
         if env.isEmpty { settings.removeValue(forKey: "env") } else { settings["env"] = env }
         let b = backup(f)
         try writeJSON(f, settings, pretty: true)
+        try? fm.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
+        if install { try? "1".write(toFile: pluginMark, atomically: true, encoding: .utf8) } else { try? fm.removeItem(atPath: pluginMark) }
         return (install ? "已接入 Claude Code 插件。新开的 Code 会话生效。" : "已撤销 Claude Code 插件。") + "\n\n改了：\(f)" + (b.map { "\n备份：\($0)" } ?? "")
     }
 

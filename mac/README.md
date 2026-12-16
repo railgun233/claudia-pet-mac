@@ -14,6 +14,8 @@ sh mac/install.sh --connect
 会编译到 `mac/build/claudia-pet`，建符号链接 `~/.local/bin/claudia-pet`（插件靠这个路径叫她出来），并接入 Claude Code 插件和 Claude 桌面端（MCP）。仓库装好后不要再挪位置。
 不想改 Claude 的配置就不加 `--connect`，之后右键菜单里也能接入 / 撤销。改之前都会备份（`原文件名.bak-claudia-时间`）。
 
+接入插件后会在 `~/.claudia/plugin-connected` 留个记号：之后每次启动（以及运行中每分钟）都会对一遍 `~/.claude/settings.json` 里的 `env.CLAUDE_CODE_PLUGIN_DIRS` 还在不在，被别的工具（`/config` 之类）整块写掉了就自己接回来，顺手备份。自己在菜单里点「撤销」的会删掉记号，不会再被接回去。
+
 直接运行：`mac/build/claudia-pet`。日志：`~/.claudia/mac.log`，`CLAUDIA_DEBUG=1` 会写得更细。
 
 ## 卸载
