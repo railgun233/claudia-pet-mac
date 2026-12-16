@@ -7,6 +7,7 @@ import Foundation
 final class ModelQuota {
     private(set) var bars: [[String: Any]] = []
     private var busy = false
+    private static var noQuotaLogged = false
     private var onUpdate: (() -> Void)?
     static let interval: TimeInterval = 300
 
@@ -40,6 +41,18 @@ final class ModelQuota {
         }
     }
 
+    /// 起探针前要从环境里摘掉的东西。桌宠常常是从一个 Claude Code 会话里被拉起来的（改完代码重启就是这样），
+    /// 那份环境里带着会话的 ANTHROPIC_API_KEY，探针继承了就按 API key 身份认证 —— API key 没有订阅额度，
+    /// get_usage 只答 rate_limits_available: false，单模型额度一个不给（2026-12-16 Fable 条消失就是这么来的）。
+    /// 顺手把「我是某个会话的子进程」这类标记也摘掉，让探针就是个干净的顶层进程。
+    static let droppedEnv = [
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_EXECPATH", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT",
+    ]
+
     /// 返回 nil = 这次没拿到；[] = 接口答了但没有单个模型的周额度
     static func fetch(_ exe: String) -> [[String: Any]]? {
         let p = Process()
@@ -47,6 +60,7 @@ final class ModelQuota {
         p.arguments = ["-p", "--safe-mode", "--no-session-persistence", "--strict-mcp-config",
                        "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
         var env = ProcessInfo.processInfo.environment
+        for k in ModelQuota.droppedEnv { env.removeValue(forKey: k) }
         env["CLAUDIA_STATE_DIR"] = runDir + "/probe-state"   // 万一插件还是跑了，也写不到真的状态目录
         p.environment = env
         try? fm.createDirectory(atPath: runDir, withIntermediateDirectories: true)
@@ -89,7 +103,17 @@ final class ModelQuota {
         guard r["subtype"] as? String == "success",
               let resp = r["response"] as? [String: Any] else { return nil }
         guard let rl = resp["rate_limits"] as? [String: Any],
-              let scoped = rl["model_scoped"] as? [[String: Any]] else { return [] }
+              let scoped = rl["model_scoped"] as? [[String: Any]] else {
+            if !noQuotaLogged {   // 一直没有就只念叨一次，别每 5 分钟刷一行
+                noQuotaLogged = true
+                let avail = (resp["rate_limits_available"] as? Bool) == true
+                let sub = (resp["subscription_type"] as? String) ?? "没说"
+                log("模型额度：claude 答了，但没给单模型额度（rate_limits_available=\(avail)，订阅 \(sub)）。"
+                    + "按 API key 身份跑就是这样：看看起桌宠的那份环境里是不是有 ANTHROPIC_API_KEY")
+            }
+            return []
+        }
+        noQuotaLogged = false
         let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let iso2 = ISO8601DateFormatter()
         return scoped.compactMap { m in
